@@ -161,12 +161,65 @@ fn bench_parallel_strategy(c: &mut Criterion) {
     group.finish();
 }
 
+/// Compare BTreeSet vs FxHashSet for the position-tracking scan in from_tokens_and_counts.
+/// This isolates the dominant cost inside Trainer::new.
+fn bench_pos_scan(c: &mut Criterion) {
+    use std::collections::BTreeSet;
+    use rustc_hash::FxHashSet;
+    use byte_pair_encoding::simd::pack;
+
+    let corpus: Vec<u8> = b"the quick brown fox jumps over the lazy dog "
+        .iter().cycle().copied().take(200_000).collect();
+    let tokens: Vec<u32> = corpus.iter().map(|&b| b as u32).collect();
+    let n = tokens.len();
+
+    let mut group = c.benchmark_group("pos_scan");
+    group.sample_size(20);
+
+    group.bench_function("btreeset", |b| {
+        b.iter(|| {
+            let mut m: HashMap<u64, BTreeSet<u32>> = HashMap::default();
+            for i in 0..n - 1 {
+                m.entry(pack(tokens[i], tokens[i + 1])).or_default().insert(i as u32);
+            }
+            black_box(m)
+        })
+    });
+
+    group.bench_function("fxhashset", |b| {
+        b.iter(|| {
+            let mut m: HashMap<u64, FxHashSet<u32>> = HashMap::default();
+            for i in 0..n - 1 {
+                m.entry(pack(tokens[i], tokens[i + 1])).or_default().insert(i as u32);
+            }
+            black_box(m)
+        })
+    });
+
+    group.finish();
+}
+
+fn bench_init_only(c: &mut Criterion) {
+    let corpus = make_text_corpus(200_000);
+    let mut group = c.benchmark_group("init_only");
+    group.sample_size(20);
+    group.bench_function("trainer_new", |b| {
+        b.iter(|| bpe::Trainer::new(black_box(&corpus)))
+    });
+    group.bench_function("trainer_new_parallel", |b| {
+        b.iter(|| bpe::Trainer::new_parallel(black_box(&corpus)))
+    });
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_pair_count,
     bench_find_pair,
     bench_train,
     bench_encode,
-    bench_parallel_strategy
+    bench_parallel_strategy,
+    bench_pos_scan,
+    bench_init_only
 );
 criterion_main!(benches);

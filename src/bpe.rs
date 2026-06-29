@@ -1,8 +1,8 @@
-use std::collections::{BTreeSet, BinaryHeap};
+use std::collections::BinaryHeap;
 
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet};
 
-use crate::simd::{count_pairs, pack, unpack};
+use crate::simd::{count_pairs, find_pair, pack, unpack};
 
 const NONE: u32 = u32::MAX;
 
@@ -14,7 +14,7 @@ pub struct Trainer {
     next: Vec<u32>,
     active: Vec<bool>,
     pair_counts: HashMap<u64, i64>,
-    pair_positions: HashMap<u64, BTreeSet<u32>>,
+    pair_positions: HashMap<u64, FxHashSet<u32>>,
     heap: BinaryHeap<(i64, u64)>,
     pub next_token: u32,
     pub n_active: usize,
@@ -50,7 +50,7 @@ impl Trainer {
             .map(|i| if i == n as u32 - 1 { NONE } else { i + 1 })
             .collect();
 
-        let mut pair_positions: HashMap<u64, BTreeSet<u32>> = HashMap::default();
+        let mut pair_positions: HashMap<u64, FxHashSet<u32>> = HashMap::default();
         for i in 0..n - 1 {
             let key = pack(tokens[i], tokens[i + 1]);
             pair_positions.entry(key).or_default().insert(i as u32);
@@ -229,8 +229,9 @@ impl Encoder {
         }
     }
 
-    /// Apply merge rules in order using an in-place two-pointer compaction.
-    /// O(T × M) time with cache-friendly linear scans.
+    /// Apply merge rules in order using SIMD pair-find + in-place two-pointer compaction.
+    /// O(T × M) time; SIMD find_pair scans each rule faster and the early-out on empty
+    /// positions avoids the compaction pass for rules that don't match.
     pub fn encode(&self, text: &[u8]) -> Vec<u32> {
         let mut tokens: Vec<u32> = text.iter().map(|&b| b as u32).collect();
 
@@ -238,10 +239,21 @@ impl Encoder {
             if tokens.len() < 2 {
                 break;
             }
+            let positions = find_pair(&tokens, a, b);
+            if positions.is_empty() {
+                continue;
+            }
             let mut write = 0usize;
             let mut read = 0usize;
+            let mut pos_iter = positions.iter().peekable();
             while read < tokens.len() {
-                if read + 1 < tokens.len() && tokens[read] == a && tokens[read + 1] == b {
+                // Skip stale positions consumed as the right element of a previous merge
+                // (only possible when a == b, e.g. merging (x,x) in a run of x's).
+                while pos_iter.peek().map(|&&p| p < read).unwrap_or(false) {
+                    pos_iter.next();
+                }
+                if pos_iter.peek() == Some(&&read) {
+                    pos_iter.next();
                     tokens[write] = c;
                     write += 1;
                     read += 2;
