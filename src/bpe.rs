@@ -1,4 +1,6 @@
-use std::collections::{BTreeSet, BinaryHeap, HashMap};
+use std::collections::{BTreeSet, BinaryHeap};
+
+use rustc_hash::FxHashMap as HashMap;
 
 use crate::simd::{count_pairs, pack, unpack};
 
@@ -23,7 +25,7 @@ impl Trainer {
     pub fn new(corpus: &[u8]) -> Self {
         assert!(!corpus.is_empty(), "corpus must be non-empty");
         let tokens: Vec<u32> = corpus.iter().map(|&b| b as u32).collect();
-        let mut pair_counts: HashMap<u64, i64> = HashMap::new();
+        let mut pair_counts: HashMap<u64, i64> = HashMap::default();
         count_pairs(&tokens, &mut pair_counts);
         Self::from_tokens_and_counts(tokens, pair_counts)
     }
@@ -48,7 +50,7 @@ impl Trainer {
             .map(|i| if i == n as u32 - 1 { NONE } else { i + 1 })
             .collect();
 
-        let mut pair_positions: HashMap<u64, BTreeSet<u32>> = HashMap::new();
+        let mut pair_positions: HashMap<u64, BTreeSet<u32>> = HashMap::default();
         for i in 0..n - 1 {
             let key = pack(tokens[i], tokens[i + 1]);
             pair_positions.entry(key).or_default().insert(i as u32);

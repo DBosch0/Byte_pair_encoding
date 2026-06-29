@@ -14,7 +14,7 @@
 ///
 /// The parallel encode function is trivially data-parallel: chunks of the input
 /// token slice are encoded independently by worker threads, then concatenated.
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use rayon::prelude::*;
@@ -112,7 +112,7 @@ fn count_pairs_atomic(tokens: &[u32], vocab_size: u32) -> HashMap<u64, i64> {
 
 fn count_pairs_hashmaps(tokens: &[u32]) -> HashMap<u64, i64> {
     if tokens.len() < 2 {
-        return HashMap::new();
+        return HashMap::default();
     }
 
     // Build per-chunk local maps; include the cross-boundary pair at the end
@@ -126,7 +126,7 @@ fn count_pairs_hashmaps(tokens: &[u32]) -> HashMap<u64, i64> {
             let end = (start + CHUNK_SIZE).min(tokens.len());
             let chunk = &tokens[start..end];
 
-            let mut local: HashMap<u64, i64> = HashMap::new();
+            let mut local: HashMap<u64, i64> = HashMap::default();
             count_pairs(chunk, &mut local);
 
             // Add the single pair that straddles the boundary to the next chunk.
@@ -137,7 +137,7 @@ fn count_pairs_hashmaps(tokens: &[u32]) -> HashMap<u64, i64> {
 
             local
         })
-        .reduce(HashMap::new, merge_maps)
+        .reduce(HashMap::default, merge_maps)
 }
 
 fn merge_maps(mut a: HashMap<u64, i64>, b: HashMap<u64, i64>) -> HashMap<u64, i64> {
@@ -196,7 +196,7 @@ mod tests {
     use crate::simd::count_pairs_scalar;
 
     fn sequential_counts(tokens: &[u32]) -> HashMap<u64, i64> {
-        let mut m = HashMap::new();
+        let mut m = HashMap::default();
         count_pairs_scalar(tokens, &mut m);
         m
     }

@@ -7,7 +7,7 @@
 /// On x86-64 with AVX2 the SIMD paths are selected at runtime via
 /// `is_x86_feature_detected!`. All other targets fall through to the scalar
 /// fallbacks, which produce identical results.
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 // ── helpers shared by AVX2 and scalar ────────────────────────────────────────
 
@@ -178,10 +178,10 @@ mod tests {
 
     // Run both paths and assert they agree.
     fn assert_count_pairs_agree(tokens: &[u32]) {
-        let mut scalar = HashMap::new();
+        let mut scalar = HashMap::default();
         count_pairs_scalar(tokens, &mut scalar);
 
-        let mut simd = HashMap::new();
+        let mut simd = HashMap::default();
         count_pairs(tokens, &mut simd);
 
         assert_eq!(scalar, simd, "count_pairs mismatch for {:?}", tokens);
@@ -195,7 +195,7 @@ mod tests {
 
     #[test]
     fn test_count_pairs_empty_and_single() {
-        let mut c = HashMap::new();
+        let mut c = HashMap::default();
         count_pairs(&[], &mut c);
         assert!(c.is_empty());
         count_pairs(&[42], &mut c);

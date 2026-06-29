@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use rustc_hash::FxHashMap as HashMap;
 
 use criterion::{BenchmarkId, Criterion, Throughput, black_box, criterion_group, criterion_main};
 
@@ -34,7 +34,7 @@ fn bench_pair_count(c: &mut Criterion) {
 
     group.bench_function("scalar", |b| {
         b.iter(|| {
-            let mut counts = HashMap::new();
+            let mut counts = HashMap::default();
             simd::count_pairs_scalar(black_box(&tokens), &mut counts);
             counts
         })
@@ -42,7 +42,7 @@ fn bench_pair_count(c: &mut Criterion) {
 
     group.bench_function("simd_avx2", |b| {
         b.iter(|| {
-            let mut counts = HashMap::new();
+            let mut counts = HashMap::default();
             simd::count_pairs(black_box(&tokens), &mut counts);
             counts
         })
