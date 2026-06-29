@@ -78,12 +78,17 @@ impl Trainer {
     fn decrement_pair(&mut self, key: u64, pos: u32) {
         if let Some(positions) = self.pair_positions.get_mut(&key) {
             positions.remove(&pos);
+            if positions.is_empty() {
+                self.pair_positions.remove(&key);
+            }
         }
         if let Some(count) = self.pair_counts.get_mut(&key) {
             *count -= 1;
             let new_count = *count;
             if new_count > 0 {
                 self.heap.push((new_count, key));
+            } else {
+                self.pair_counts.remove(&key);
             }
         }
     }
@@ -131,11 +136,14 @@ impl Trainer {
                 if q == NONE || !self.active[q as usize] {
                     continue;
                 }
-                // Defensive: verify tokens still match (guards against stale positions
-                // that could arise if pair_positions tracking ever drifts).
-                if self.tokens[p as usize] != a || self.tokens[q as usize] != b {
-                    continue;
-                }
+                // Pair_positions tracking must keep this current; if it drifts the
+                // merge loop would silently skip valid positions without any signal.
+                debug_assert!(
+                    self.tokens[p as usize] == a && self.tokens[q as usize] == b,
+                    "pair_positions tracking drift at p={p}: expected ({a},{b}), got ({},{})",
+                    self.tokens[p as usize],
+                    self.tokens[q as usize]
+                );
 
                 let s = self.prev[p as usize];
                 let r = self.next[q as usize];
@@ -200,8 +208,16 @@ impl Encoder {
         let mut vocab: HashMap<u32, Vec<u8>> = (0..256u32).map(|b| (b, vec![b as u8])).collect();
 
         for &((a, b), c) in merges {
-            let mut combined = vocab[&a].clone();
-            combined.extend_from_slice(&vocab[&b]);
+            let combined_a = vocab
+                .get(&a)
+                .unwrap_or_else(|| panic!("token {a} not in vocab — merge list may be incomplete or out of order"))
+                .clone();
+            let combined_b = vocab
+                .get(&b)
+                .unwrap_or_else(|| panic!("token {b} not in vocab — merge list may be incomplete or out of order"))
+                .clone();
+            let mut combined = combined_a;
+            combined.extend_from_slice(&combined_b);
             vocab.insert(c, combined);
         }
 

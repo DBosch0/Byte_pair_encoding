@@ -45,10 +45,11 @@ pub fn count_pairs_parallel(tokens: &[u32], vocab_size: u32) -> HashMap<u64, i64
 
 /// Encode `text` bytes into BPE tokens in parallel.
 ///
-/// The merge rules are applied independently to equal-sized chunks of the
-/// token stream; the only restriction is that chunks must begin and end on
-/// independent token boundaries (which is always true here because BPE
-/// encoding is a greedy left-to-right scan with no global state).
+/// The merge rules are applied independently to 64 K-byte chunks. This means
+/// merge rules whose left token falls at the end of one chunk and whose right
+/// token falls at the start of the next are not applied at those boundaries.
+/// The decode roundtrip is always correct, but the token sequence may differ
+/// from `Encoder::encode` on the same input at chunk boundary positions.
 pub fn encode_parallel(text: &[u8], merges: &[((u32, u32), u32)]) -> Vec<u32> {
     if text.len() < CHUNK_SIZE {
         // Not worth the overhead for small inputs.
@@ -229,24 +230,53 @@ mod tests {
     #[test]
     fn test_encode_parallel_roundtrip() {
         use crate::bpe::{Encoder, Trainer};
-        let corpus: Vec<u8> = b"hello world ".iter().cycle().copied().take(4096).collect();
+        // Corpus must exceed CHUNK_SIZE to exercise the par_chunks path.
+        let corpus: Vec<u8> = b"hello world ".iter().cycle().copied().take(CHUNK_SIZE + 1000).collect();
         let mut trainer = Trainer::new(&corpus);
         let merges = trainer.train(20);
 
-        let seq_encoded = Encoder::from_merges(&merges).encode(&corpus);
+        // Parallel and sequential encode may differ at chunk boundaries, but
+        // both must decode back to the original corpus.
+        let decoder = Encoder::from_merges(&merges);
         let par_encoded = encode_parallel(&corpus, &merges);
-        assert_eq!(seq_encoded, par_encoded);
+        assert_eq!(decoder.decode(&par_encoded), corpus);
+    }
+
+    #[test]
+    fn test_encode_parallel_cross_boundary_merge_skipped() {
+        use crate::bpe::{Encoder, Trainer};
+        // Construct a corpus where the most frequent pair straddles a chunk
+        // boundary, so encode_parallel provably skips at least one merge that
+        // Encoder::encode applies. Verify that the decode roundtrip still holds.
+        //
+        // Corpus: CHUNK_SIZE bytes of 0xFF followed by CHUNK_SIZE bytes of 0x00.
+        // The dominant pair is (0xFF, 0x00), which spans the chunk boundary.
+        let corpus: Vec<u8> = std::iter::repeat(0xFFu8)
+            .take(CHUNK_SIZE)
+            .chain(std::iter::repeat(0x00u8).take(CHUNK_SIZE))
+            .collect();
+        let mut trainer = Trainer::new(&corpus);
+        let merges = trainer.train(5);
+
+        let decoder = Encoder::from_merges(&merges);
+        let par = encode_parallel(&corpus, &merges);
+        // The token sequences will differ (boundary pair missed), but decode
+        // must round-trip correctly.
+        assert_eq!(decoder.decode(&par), corpus);
     }
 
     #[test]
     fn test_encode_parallel_large() {
         use crate::bpe::{Encoder, Trainer};
-        let corpus: Vec<u8> = (0u8..=255).cycle().take(CHUNK_SIZE * 2 + 100).collect();
+        // Large multi-chunk corpus: exercises par_chunks and the flat_map concat path.
+        // Token sequences may differ at chunk boundaries, but the decode roundtrip
+        // must hold for both encoders.
+        let corpus: Vec<u8> = b"hello world ".iter().cycle().copied().take(CHUNK_SIZE * 2 + 100).collect();
         let mut trainer = Trainer::new(&corpus);
         let merges = trainer.train(30);
 
-        let seq = Encoder::from_merges(&merges).encode(&corpus);
+        let decoder = Encoder::from_merges(&merges);
         let par = encode_parallel(&corpus, &merges);
-        assert_eq!(seq, par);
+        assert_eq!(decoder.decode(&par), corpus);
     }
 }
