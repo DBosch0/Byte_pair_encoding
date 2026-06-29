@@ -1,8 +1,45 @@
 use byte_pair_encoding::{bpe, parallel};
 
 use std::env;
+#[cfg(not(feature = "mmap"))]
 use std::fs;
 use std::time::Instant;
+
+/// Holds the corpus bytes, either heap-allocated or memory-mapped.
+/// Exactly one variant is compiled depending on the `mmap` feature.
+/// Both deref to `&[u8]` so the rest of main is unchanged.
+enum Corpus {
+    #[cfg(not(feature = "mmap"))]
+    Owned(Vec<u8>),
+    #[cfg(feature = "mmap")]
+    Mapped(memmap2::Mmap),
+}
+
+impl std::ops::Deref for Corpus {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        match self {
+            #[cfg(not(feature = "mmap"))]
+            Corpus::Owned(v) => v,
+            #[cfg(feature = "mmap")]
+            Corpus::Mapped(m) => m,
+        }
+    }
+}
+
+fn load_corpus(path: &str) -> Corpus {
+    #[cfg(feature = "mmap")]
+    {
+        let file = std::fs::File::open(path).expect("Failed to open input file");
+        return Corpus::Mapped(
+            // SAFETY: the file is read-only and we do not write to the slice.
+            // The mapping outlives `file`; on Unix mmap persists after fd close.
+            unsafe { memmap2::Mmap::map(&file).expect("Failed to mmap input file") },
+        );
+    }
+    #[cfg(not(feature = "mmap"))]
+    Corpus::Owned(fs::read(path).expect("Failed to read input file"))
+}
 
 fn main() {
     let args: Vec<String> = env::args().collect();
@@ -23,7 +60,7 @@ fn main() {
     let parallel_init = args.iter().any(|s| s == "--parallel");
     let parallel_encode = args.iter().any(|s| s == "--parallel-encode");
 
-    let corpus = fs::read(input_path).expect("Failed to read input file");
+    let corpus = load_corpus(input_path);
     println!("Corpus: {} bytes", corpus.len());
 
     // Training — SIMD initial count by default, parallel SIMD with --parallel.
@@ -80,7 +117,7 @@ fn main() {
     let decoder = bpe::Encoder::from_merges(&merges);
     assert_eq!(
         decoder.decode(&encoded),
-        corpus,
+        corpus.as_ref(),
         "encode/decode roundtrip failed"
     );
     println!("Roundtrip OK");

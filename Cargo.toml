@@ -3,9 +3,13 @@ name = "byte_pair_encoding"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+mmap = ["dep:memmap2"]
+
 [dependencies]
 rayon = "1"
 rustc-hash = "2"
+memmap2 = { version = "0.9", optional = true }
 
 [dev-dependencies]
 criterion = { version = "0.5", features = ["html_reports"] }

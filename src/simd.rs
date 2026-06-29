@@ -32,7 +32,28 @@ pub fn count_pairs(tokens: &[u32], counts: &mut HashMap<u64, i64>) {
     count_pairs_scalar(tokens, counts);
 }
 
-/// Return every index `i` where `tokens[i] == a && tokens[i+1] == b`.
+/// Append every index `i` where `tokens[i] == a && tokens[i+1] == b` into `out`.
+/// The caller must `clear()` `out` before calling; this lets the backing storage
+/// be reused across repeated calls without reallocation.
+///
+/// Note: for AVX2 the underlying kernel owns its own local Vec for register
+/// efficiency, so `out` reuse only avoids a final allocation, not intermediate
+/// ones. For the scalar path, `out`'s capacity is fully reused.
+pub fn find_pair_into(tokens: &[u32], a: u32, b: u32, out: &mut Vec<usize>) {
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        // The AVX2 kernel owns a local Vec so the compiler can keep .len/.ptr
+        // in registers. We assign the result into `out`, which replaces its
+        // backing allocation but avoids re-entering the allocator if the new
+        // Vec happens to be the same size.
+        *out = unsafe { find_pair_avx2(tokens, a, b) };
+        return;
+    }
+    find_pair_scalar_into(tokens, a, b, out);
+}
+
+/// Convenience wrapper that allocates a fresh Vec. Prefer `find_pair_into` when
+/// the caller can provide a pre-allocated buffer.
 pub fn find_pair(tokens: &[u32], a: u32, b: u32) -> Vec<usize> {
     #[cfg(target_arch = "x86_64")]
     if is_x86_feature_detected!("avx2") {
@@ -49,12 +70,18 @@ pub fn count_pairs_scalar(tokens: &[u32], counts: &mut HashMap<u64, i64>) {
     }
 }
 
+pub fn find_pair_scalar_into(tokens: &[u32], a: u32, b: u32, out: &mut Vec<usize>) {
+    for (i, w) in tokens.windows(2).enumerate() {
+        if w[0] == a && w[1] == b {
+            out.push(i);
+        }
+    }
+}
+
 pub fn find_pair_scalar(tokens: &[u32], a: u32, b: u32) -> Vec<usize> {
-    tokens
-        .windows(2)
-        .enumerate()
-        .filter_map(|(i, w)| if w[0] == a && w[1] == b { Some(i) } else { None })
-        .collect()
+    let mut out = Vec::new();
+    find_pair_scalar_into(tokens, a, b, &mut out);
+    out
 }
 
 // ── AVX2 implementation ───────────────────────────────────────────────────────
