@@ -34,7 +34,7 @@ impl Trainer {
     pub fn new_parallel(corpus: &[u8]) -> Self {
         assert!(!corpus.is_empty(), "corpus must be non-empty");
         let tokens: Vec<u32> = corpus.iter().map(|&b| b as u32).collect();
-        let pair_counts = crate::parallel::count_pairs_parallel(&tokens, 256);
+        let pair_counts = crate::parallel::count_pairs_parallel(&tokens);
         Self::from_tokens_and_counts(tokens, pair_counts)
     }
 

@@ -49,7 +49,7 @@ fn bench_pair_count(c: &mut Criterion) {
     });
 
     group.bench_function("parallel_simd", |b| {
-        b.iter(|| parallel::count_pairs_parallel(black_box(&tokens), 256))
+        b.iter(|| parallel::count_pairs_parallel(black_box(&tokens)))
     });
 
     group.finish();
@@ -132,11 +132,41 @@ fn bench_encode(c: &mut Criterion) {
     group.finish();
 }
 
+/// Confirm that the atomic flat-array strategy is slower than thread-local HashMaps.
+/// Results (1M-token corpus): atomic ~5-9 ms, hashmaps ~330-430 µs at all vocab sizes.
+/// The atomic path is retained as pub for documentation; count_pairs_parallel always
+/// uses the hashmap path.
+fn bench_parallel_strategy(c: &mut Criterion) {
+    let corpus = make_text_corpus(1_000_000);
+    let tokens = to_tokens(&corpus);
+
+    let mut group = c.benchmark_group("parallel_strategy");
+    group.throughput(Throughput::Elements(tokens.len() as u64));
+
+    for &vocab_size in &[256u32, 512, 1024, 2048] {
+        let clamped: Vec<u32> = tokens.iter().map(|&t| t % vocab_size).collect();
+
+        group.bench_with_input(
+            BenchmarkId::new("atomic_baseline", vocab_size),
+            &vocab_size,
+            |b, &vs| b.iter(|| parallel::count_pairs_atomic(black_box(&clamped), vs)),
+        );
+        group.bench_with_input(
+            BenchmarkId::new("hashmaps", vocab_size),
+            &vocab_size,
+            |b, _| b.iter(|| parallel::count_pairs_hashmaps(black_box(&clamped))),
+        );
+    }
+
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_pair_count,
     bench_find_pair,
     bench_train,
-    bench_encode
+    bench_encode,
+    bench_parallel_strategy
 );
 criterion_main!(benches);

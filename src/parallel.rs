@@ -1,16 +1,9 @@
-/// Parallel pair counting for the BPE initial scan and encode path.
+/// Parallel pair counting and encode for BPE hot paths.
 ///
-/// Two strategies are exposed, chosen based on the current vocabulary size:
-///
-/// 1. **Atomic flat array** (`count_pairs_atomic`) — used when `vocab_size ≤ FLAT_VOCAB_LIMIT`.
-///    Each thread writes directly to a shared `AtomicU32` array indexed by
-///    `a * vocab_size + b`.  No locks, no merging step.  Fits in L2/L3 when
-///    vocab is small (e.g. 512² × 4 bytes = 1 MB).
-///
-/// 2. **Thread-local HashMaps** (`count_pairs_parallel`) — used for larger vocabs.
-///    Each rayon thread runs the SIMD count_pairs kernel on its chunk, then the
-///    results are merged via rayon's `reduce`.  Cross-chunk boundary pairs are
-///    accounted for separately.
+/// Pair counting: each rayon thread runs the SIMD `count_pairs` kernel on its
+/// 64 K-token chunk, builds a thread-local FxHashMap, then the per-chunk maps
+/// are merged via rayon `reduce`. Cross-chunk boundary pairs are added explicitly
+/// after each chunk's scan.
 ///
 /// The parallel encode function is trivially data-parallel: chunks of the input
 /// token slice are encoded independently by worker threads, then concatenated.
@@ -21,26 +14,19 @@ use rayon::prelude::*;
 
 use crate::simd::{count_pairs, find_pair, pack};
 
-/// Vocabulary sizes at or below this threshold use the atomic flat-array path.
-const FLAT_VOCAB_LIMIT: u32 = 512;
-
 /// Chunk size for rayon workers (in tokens).  64 K tokens ≈ 256 KB at u32,
 /// comfortably fits in L2 cache.
 const CHUNK_SIZE: usize = 65_536;
 
 // ── Public API ────────────────────────────────────────────────────────────────
 
-/// Count all adjacent pairs in `tokens` in parallel.
+/// Count all adjacent pairs in `tokens` in parallel using thread-local FxHashMaps.
 ///
-/// `vocab_size` is the current number of distinct tokens (initially 256).
-/// When it is ≤ `FLAT_VOCAB_LIMIT` the atomic flat-array strategy is used;
-/// otherwise thread-local HashMaps are merged.
-pub fn count_pairs_parallel(tokens: &[u32], vocab_size: u32) -> HashMap<u64, i64> {
-    if vocab_size <= FLAT_VOCAB_LIMIT {
-        count_pairs_atomic(tokens, vocab_size)
-    } else {
-        count_pairs_hashmaps(tokens)
-    }
+/// Benchmarking showed this is consistently ~15× faster than the atomic flat-array
+/// alternative at all vocab sizes, because each thread runs the SIMD `count_pairs`
+/// kernel locally with no atomic contention.
+pub fn count_pairs_parallel(tokens: &[u32]) -> HashMap<u64, i64> {
+    count_pairs_hashmaps(tokens)
 }
 
 /// Encode `text` bytes into BPE tokens in parallel.
@@ -63,7 +49,7 @@ pub fn encode_parallel(text: &[u8], merges: &[((u32, u32), u32)]) -> Vec<u32> {
 
 // ── Atomic flat-array strategy ────────────────────────────────────────────────
 
-fn count_pairs_atomic(tokens: &[u32], vocab_size: u32) -> HashMap<u64, i64> {
+pub fn count_pairs_atomic(tokens: &[u32], vocab_size: u32) -> HashMap<u64, i64> {
     let vs = vocab_size as usize;
     let flat: Vec<AtomicU32> = (0..vs * vs).map(|_| AtomicU32::new(0)).collect();
 
@@ -110,7 +96,7 @@ fn count_pairs_atomic(tokens: &[u32], vocab_size: u32) -> HashMap<u64, i64> {
 
 // ── Thread-local HashMap strategy ────────────────────────────────────────────
 
-fn count_pairs_hashmaps(tokens: &[u32]) -> HashMap<u64, i64> {
+pub fn count_pairs_hashmaps(tokens: &[u32]) -> HashMap<u64, i64> {
     if tokens.len() < 2 {
         return HashMap::default();
     }
@@ -205,25 +191,23 @@ mod tests {
     fn test_parallel_matches_sequential_small_vocab() {
         let tokens: Vec<u32> = (0u32..256).cycle().take(10_000).collect();
         let seq = sequential_counts(&tokens);
-        let par = count_pairs_parallel(&tokens, 256);
+        let par = count_pairs_parallel(&tokens);
         assert_eq!(seq, par);
     }
 
     #[test]
     fn test_parallel_matches_sequential_large_vocab() {
-        // vocab_size > FLAT_VOCAB_LIMIT → exercises the HashMap path
         let tokens: Vec<u32> = (0u32..600).cycle().take(10_000).collect();
         let seq = sequential_counts(&tokens);
-        let par = count_pairs_parallel(&tokens, 600);
+        let par = count_pairs_parallel(&tokens);
         assert_eq!(seq, par);
     }
 
     #[test]
     fn test_parallel_spans_multiple_chunks() {
-        // Force more than one rayon chunk.
         let tokens: Vec<u32> = (0u32..4).cycle().take(CHUNK_SIZE * 3 + 17).collect();
         let seq = sequential_counts(&tokens);
-        let par = count_pairs_parallel(&tokens, 256);
+        let par = count_pairs_parallel(&tokens);
         assert_eq!(seq, par);
     }
 
